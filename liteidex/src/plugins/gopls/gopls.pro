@@ -10,12 +10,14 @@ include (../../utils/fileutil/fileutil.pri)
 
 SOURCES += goplsplugin.cpp \
     goplsclient.cpp \
+    goplsfilewatcher.cpp \
     goplssearchresults.cpp \
     goplsoption.cpp \
     goplsoptionfactory.cpp
 
 HEADERS += goplsplugin.h \
     goplsclient.h \
+    goplsfilewatcher.h \
     goplssearchresults.h \
     gopls_global.h \
     goplsoption.h \
