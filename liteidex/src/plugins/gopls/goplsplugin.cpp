@@ -16,6 +16,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QHelpEvent>
+#include <QMouseEvent>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -155,6 +156,11 @@ QStringList GoplsPlugin::dependPluginList() const
 bool GoplsPlugin::eventFilter(QObject *object, QEvent *event)
 {
     LiteApi::IEditor *editor = m_hoverViewports.value(object);
+    if (editor && m_navigation.editor == editor && (event->type() == QEvent::Leave
+            || (event->type() == QEvent::MouseMove && !(static_cast<QMouseEvent*>(event)->modifiers()
+                                                        & (Qt::ControlModifier | Qt::MetaModifier))))) {
+        clearNavigation();
+    }
     if (!m_useFeatures || !m_ready || !editor || event->type() != QEvent::ToolTip) {
         return LiteApi::IPlugin::eventFilter(object,event);
     }
@@ -298,11 +304,7 @@ void GoplsPlugin::clientStopped()
     m_completionRoots.clear();
     m_pendingCompletions.clear();
     m_pendingHovers.clear();
-    m_navigationEditors.clear();
-    m_navigationPositions.clear();
-    m_navigationStarts.clear();
-    m_navigationEnds.clear();
-    m_navigationHoverText.clear();
+    clearNavigation();
     m_metadataWarnings.clear();
     setLegacyCompletionEnabled(true);
     if (m_restartClient) {
@@ -562,6 +564,9 @@ void GoplsPlugin::editorCreated(LiteApi::IEditor *editor)
 
 void GoplsPlugin::currentEditorChanged(LiteApi::IEditor *editor)
 {
+    if (m_navigation.editor != editor) {
+        clearNavigation();
+    }
     QString key = workspaceKey();
     if (m_appLoaded && m_ready && !key.isEmpty() && key != m_workspaceKey) {
         workspaceChanged();
@@ -639,6 +644,9 @@ void GoplsPlugin::editorContentsChanged()
 {
     LiteApi::IEditor *editor = qobject_cast<LiteApi::IEditor*>(sender());
     if (editor && m_ready) {
+        if (m_navigation.editor == editor) {
+            clearNavigation();
+        }
         changeDocument(editor);
         LiteApi::ITextEditor *textEditor = LiteApi::getTextEditor(editor);
         if (textEditor) {
@@ -668,6 +676,9 @@ void GoplsPlugin::editorSaved(LiteApi::IEditor *editor)
 
 void GoplsPlugin::editorAboutToClose(LiteApi::IEditor *editor)
 {
+    if (m_navigation.editor == editor) {
+        clearNavigation();
+    }
     if (m_openDocuments.remove(editor)) {
         m_client->notify("textDocument/didClose",QJsonObject{{"textDocument",QJsonObject{{"uri",documentUri(editor)}}}});
     }
@@ -778,6 +789,10 @@ QString GoplsPlugin::completionKind(int kind) const
 
 void GoplsPlugin::clientResponse(int id, const QString &method, const QJsonValue &result, const QJsonObject &error)
 {
+    if (id == m_navigation.definitionId || id == m_navigation.hoverId) {
+        handleNavigationResponse(id,result,error);
+        return;
+    }
     if (method == "textDocument/rename" || method == "textDocument/formatting" || method == "textDocument/codeAction") {
         handleEditResponse(id,method,result,error);
         return;
@@ -829,67 +844,42 @@ void GoplsPlugin::handleEditResponse(int id, const QString &method, const QJsonV
     Q_UNUSED(operation);
 }
 
+static LiteApi::Link definitionTarget(const QJsonValue &result)
+{
+    const QJsonArray locations = result.toArray();
+    const QJsonObject location = result.isArray() ? (locations.isEmpty() ? QJsonObject() : locations.first().toObject()) : result.toObject();
+    QString uri = location.value("uri").toString();
+    QJsonObject range = location.value("range").toObject();
+    if (uri.isEmpty()) {
+        uri = location.value("targetUri").toString();
+        range = location.value("targetSelectionRange").toObject();
+    }
+    const QJsonObject start = range.value("start").toObject();
+    LiteApi::Link link;
+    link.targetFileName = QUrl(uri).toLocalFile();
+    link.targetLine = start.value("line").toInt();
+    link.targetColumn = start.value("character").toInt();
+    return link;
+}
+
 void GoplsPlugin::handleLocationResponse(int id, const QJsonValue &result, const QJsonObject &error)
 {
     QString requestMethod = m_locationRequests.take(id);
     QString searchText = m_locationSearchText.take(id);
-    LiteApi::IEditor *navigationEditor = m_navigationEditors.take(id);
-    QPoint navigationPosition = m_navigationPositions.take(id);
-    int navigationStart = m_navigationStarts.take(id);
-    int navigationEnd = m_navigationEnds.take(id);
-    QJsonArray locations = result.isArray() ? result.toArray() : QJsonArray{result};
+    if (requestMethod.isEmpty()) {
+        return;
+    }
     if (!error.isEmpty()) {
         clientLog(error.value("message").toString(),true);
         return;
     }
     if (requestMethod == "textDocument/definition") {
-        if (!locations.isEmpty()) {
-            QJsonObject location = locations.first().toObject();
-            QString uri = location.value("uri").toString();
-            QJsonObject range = location.value("range").toObject();
-            if (uri.isEmpty()) {
-                uri = location.value("targetUri").toString();
-                range = location.value("targetSelectionRange").toObject();
-            }
-            QJsonObject start = range.value("start").toObject();
-            if (navigationEditor) {
-                QString hoverText = m_navigationHoverText.take(navigationEditor);
-                if (hoverText.isEmpty()) {
-                    LiteApi::ILiteEditor *liteEditor = LiteApi::getLiteEditor(navigationEditor);
-                    if (liteEditor) {
-                        liteEditor->clearLink();
-                    }
-                    return;
-                }
-                LiteApi::Link link;
-                link.linkTextStart = navigationStart;
-                link.linkTextEnd = navigationEnd;
-                link.cursorPos = navigationPosition;
-                link.showNav = true;
-                link.keepLastLine = true;
-                link.targetFileName = QUrl(uri).toLocalFile();
-                link.targetLine = start.value("line").toInt();
-                link.targetColumn = start.value("character").toInt();
-                QString location = QString("> %1:%2:%3")
-                    .arg(link.targetFileName).arg(link.targetLine + 1).arg(link.targetColumn + 1);
-                link.sourceInfo = hoverText + "\n\n";
-                link.sourceInfo += location;
-                link.targetInfo = link.sourceInfo;
-                LiteApi::ILiteEditor *liteEditor = LiteApi::getLiteEditor(navigationEditor);
-                if (liteEditor) {
-                    liteEditor->showLink(link);
-                }
-                return;
-            }
-            LiteApi::gotoLine(m_liteApp,QUrl(uri).toLocalFile(),start.value("line").toInt(),start.value("character").toInt(),true,true);
-        }
-        else if (navigationEditor) {
-            LiteApi::ILiteEditor *liteEditor = LiteApi::getLiteEditor(navigationEditor);
-            if (liteEditor) {
-                liteEditor->clearLink();
-            }
+        const LiteApi::Link link = definitionTarget(result);
+        if (link.hasValidTarget()) {
+            LiteApi::gotoLine(m_liteApp,link.targetFileName,link.targetLine,link.targetColumn,true,true);
         }
     } else {
+        QJsonArray locations = result.isArray() ? result.toArray() : QJsonArray{result};
         LiteApi::IFileSearchManager *manager = LiteApi::getFileSearchManager(m_liteApp);
         if (manager) {
             bool references = requestMethod == "textDocument/references";
@@ -923,7 +913,6 @@ void GoplsPlugin::handleHintResponse(int id, const QString &method, const QJsonV
     QString text;
     if (method == "textDocument/hover") {
         text = markupText(result.toObject().value("contents"));
-        m_navigationHoverText.insert(editor,text);
     } else {
         QJsonArray signatures = result.toObject().value("signatures").toArray();
         if (!signatures.isEmpty()) {
@@ -1081,28 +1070,88 @@ void GoplsPlugin::hoverRequested(const QTextCursor &cursor, const QPoint &positi
         if (!isGoEditor(editor)) {
             return;
         }
+        const bool sameSymbol = m_navigation.editor == editor
+                && m_navigation.link.linkTextStart == cursor.selectionStart()
+                && m_navigation.link.linkTextEnd == cursor.selectionEnd();
+        if (sameSymbol && (m_navigation.definitionId || m_navigation.hoverId)) {
+            return;
+        }
+        clearNavigation();
         QTextCursor requestCursor = cursor;
         requestCursor.setPosition(cursor.selectionStart());
         changeDocument(editor);
-        QPoint hoverPosition = position;
-        QPlainTextEdit *plainTextEdit = LiteApi::getPlainTextEdit(editor);
-        if (plainTextEdit) {
-            hoverPosition = plainTextEdit->viewport()->mapToGlobal(position);
-        }
-        requestHover(editor,cursor,hoverPosition);
-        QJsonObject params{{"textDocument",QJsonObject{{"uri",documentUri(editor)}}},
-                           {"position",QJsonObject{{"line",requestCursor.blockNumber()},
-                                                    {"character",requestCursor.positionInBlock()}}}};
-        int id = m_client->request("textDocument/definition",params);
-        m_locationRequests.insert(id,"textDocument/definition");
-        m_locationSearchText.insert(id,LiteApi::wordUnderCursor(requestCursor));
-        m_navigationEditors.insert(id,editor);
-        m_navigationPositions.insert(id,position);
-        m_navigationStarts.insert(id,cursor.selectionStart());
-        m_navigationEnds.insert(id,cursor.selectionEnd());
+        const QJsonObject params{{"textDocument",QJsonObject{{"uri",documentUri(editor)}}},
+                                 {"position",QJsonObject{{"line",requestCursor.blockNumber()},
+                                                          {"character",requestCursor.positionInBlock()}}}};
+        m_navigation.editor = editor;
+        m_navigation.link.linkTextStart = cursor.selectionStart();
+        m_navigation.link.linkTextEnd = cursor.selectionEnd();
+        m_navigation.link.cursorPos = position;
+        m_navigation.definitionId = m_client->request("textDocument/definition",params);
+        m_navigation.hoverId = m_client->request("textDocument/hover",params);
         return;
     }
     requestHover(editor,cursor,position);
+}
+
+void GoplsPlugin::clearNavigation()
+{
+    if (m_client->isRunning()) {
+        if (m_navigation.definitionId) {
+            m_client->notify("$/cancelRequest",QJsonObject{{"id",m_navigation.definitionId}});
+        }
+        if (m_navigation.hoverId) {
+            m_client->notify("$/cancelRequest",QJsonObject{{"id",m_navigation.hoverId}});
+        }
+    }
+    m_navigation = Navigation();
+}
+
+void GoplsPlugin::showNavigationLink()
+{
+    LiteApi::Link &link = m_navigation.link;
+    if (!link.hasValidTarget()) {
+        return;
+    }
+    const QString location = QString("> %1:%2:%3")
+            .arg(link.targetFileName).arg(link.targetLine + 1).arg(link.targetColumn + 1);
+    link.sourceInfo = m_navigation.hoverText.isEmpty() ? location : m_navigation.hoverText + "\n\n" + location;
+    link.targetInfo = link.sourceInfo;
+    if (LiteApi::ILiteEditor *editor = LiteApi::getLiteEditor(m_navigation.editor)) {
+        editor->showLink(link);
+    }
+}
+
+void GoplsPlugin::handleNavigationResponse(int id, const QJsonValue &result, const QJsonObject &error)
+{
+    if (id == m_navigation.hoverId) {
+        m_navigation.hoverId = 0;
+        if (error.isEmpty()) {
+            m_navigation.hoverText = markupText(result.toObject().value("contents"));
+            if (!m_navigation.hoverText.isEmpty()) {
+                showNavigationLink();
+            }
+        }
+        return;
+    }
+
+    m_navigation.definitionId = 0;
+    const LiteApi::Link target = definitionTarget(result);
+    if (!error.isEmpty() || !target.hasValidTarget()) {
+        if (LiteApi::ILiteEditor *editor = LiteApi::getLiteEditor(m_navigation.editor)) {
+            editor->clearLink();
+        }
+        clearNavigation();
+        return;
+    }
+    // The definition supplies the link; hover only adds documentation.
+    LiteApi::Link &link = m_navigation.link;
+    link.targetFileName = target.targetFileName;
+    link.targetLine = target.targetLine;
+    link.targetColumn = target.targetColumn;
+    link.showNav = true;
+    link.keepLastLine = true;
+    showNavigationLink();
 }
 
 void GoplsPlugin::requestHover(LiteApi::IEditor *editor, const QTextCursor &cursor,

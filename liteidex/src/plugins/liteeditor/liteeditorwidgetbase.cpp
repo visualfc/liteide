@@ -3294,7 +3294,9 @@ void LiteEditorWidgetBase::showLink(const LiteApi::Link &link)
         return;
     }
 
-    if (m_currentLink == link) {
+    if (m_currentLink == link && m_currentLink.targetFileName == link.targetFileName
+            && m_currentLink.targetLine == link.targetLine && m_currentLink.targetColumn == link.targetColumn
+            && m_currentLink.targetOpenDir == link.targetOpenDir) {
         return;
     }
 
@@ -3421,6 +3423,10 @@ void LiteEditorWidgetBase::testUpdateLink(QMouseEvent *e)
                 rc.setRight(rc.right()+(cursor.selectionEnd()-pos)*m_averageCharWidth);
                 if (rc.contains(e->pos())) {
                     findLink = true;
+                    if (m_currentLink.hasValidLinkText() && (m_currentLink.linkTextStart != cursor.selectionStart()
+                            || m_currentLink.linkTextEnd != cursor.selectionEnd())) {
+                        clearLink();
+                    }
                     m_showLinkNavigation = true;
                     emit updateLink(cursor,e->pos(),true);
                 }

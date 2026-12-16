@@ -673,11 +673,12 @@ void FileManager::checkForReload()
 
     if (this->m_checkBlockActivated)
         return;
-    if (QApplication::activeModalWidget()) {
-        // We do not want to prompt for modified file if we currently have some modal dialog open.
-        // There is no really sensible way to get notified globally if a window closed,
-        // so just check on every focus change.
+    // A context menu and its nested rename dialog run nested event loops. Defer
+    // reload prompts until both have closed, otherwise a prompt can be hidden
+    // behind the menu and make the application appear hung.
+    if (QApplication::activeModalWidget() || QApplication::activePopupWidget()) {
         m_checkOnFocusChange = true;
+        QTimer::singleShot(200, this, SLOT(checkForReload()));
         return;
     }
 
