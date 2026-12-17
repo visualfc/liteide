@@ -6,6 +6,8 @@
 #include <QJsonObject>
 #include <QProcess>
 
+class GoplsFileWatcher;
+
 class GoplsClient : public QObject
 {
     Q_OBJECT
@@ -39,6 +41,7 @@ private:
     void dispatch(const QJsonObject &message);
 
     QProcess *m_process;
+    GoplsFileWatcher *m_fileWatcher;
     QByteArray m_buffer;
     QHash<int,QString> m_requests;
     int m_nextId;
