@@ -26,6 +26,7 @@
 
 #include "liteapi/liteapi.h"
 #include <QModelIndex>
+#include <QTimer>
 
 using namespace LiteApi;
 
@@ -82,6 +83,7 @@ public:
     QString openEditorTypeFilter() const;
 protected:
     void updateFileState(const QString &fileName);
+    void scheduleReloadCheck();
 public slots:
     void newFile();
     void openFiles();
@@ -112,7 +114,7 @@ protected:
     QMap<QString,QByteArray> m_fileHashMap;
     QSet<QString>           m_changedFiles;
     bool                 m_checkBlockActivated;
-    bool                 m_checkOnFocusChange;
+    QTimer               m_reloadCheckTimer;
     bool                 m_fileWatcherAutoReload;
     QString              m_initPath;
     QWidget              *m_folderWidget;

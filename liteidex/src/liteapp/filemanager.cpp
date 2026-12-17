@@ -44,7 +44,6 @@
 #include <QFileSystemWatcher>
 #include <QCryptographicHash>
 #include <QMessageBox>
-#include <QTimer>
 #include <QDesktopServices>
 #include <QDir>
 #include <QStandardPaths>
@@ -134,9 +133,11 @@ bool FileManager::initWithApp(IApplication *app)
 FileManager::FileManager()
     : m_newFileDialog(0),
       m_folderWindow(0),
-      m_checkBlockActivated(false),
-      m_checkOnFocusChange(false)
+      m_checkBlockActivated(false)
 {
+    m_reloadCheckTimer.setSingleShot(true);
+    m_reloadCheckTimer.setInterval(200);
+    connect(&m_reloadCheckTimer, &QTimer::timeout, this, &FileManager::checkForReload);
     connect(qApp, SIGNAL(focusChanged(QWidget*,QWidget*)), this, SLOT(onApplicationFocusChange()));
 }
 
@@ -616,22 +617,25 @@ void FileManager::editorReloaded()
 
 void FileManager::fileChanged(QString fileName)
 {
-    const bool wasempty = m_changedFiles.isEmpty();
     if (m_fileStateMap.contains(fileName)) {
         m_changedFiles.insert(fileName);
+        if (!m_reloadCheckTimer.isActive()) {
+            scheduleReloadCheck();
+        }
     }
+}
 
-    if (wasempty && !m_changedFiles.isEmpty()) {
-        QTimer::singleShot(200, this, SLOT(checkForReload()));
+void FileManager::scheduleReloadCheck()
+{
+    if (!m_checkBlockActivated && !m_changedFiles.isEmpty()) {
+        m_reloadCheckTimer.start();
     }
 }
 
 void FileManager::onApplicationFocusChange()
 {
-    if (!m_checkOnFocusChange)
-        return;
-    m_checkOnFocusChange = false;
-    checkForReload();
+    // Cocoa can restore focus synchronously while a native dialog is closing.
+    scheduleReloadCheck();
 }
 
 void FileManager::setShowHideFiles(bool b)
@@ -677,8 +681,7 @@ void FileManager::checkForReload()
     // reload prompts until both have closed, otherwise a prompt can be hidden
     // behind the menu and make the application appear hung.
     if (QApplication::activeModalWidget() || QApplication::activePopupWidget()) {
-        m_checkOnFocusChange = true;
-        QTimer::singleShot(200, this, SLOT(checkForReload()));
+        scheduleReloadCheck();
         return;
     }
 
@@ -783,6 +786,6 @@ void FileManager::checkForReload()
         }
     }
     m_checkBlockActivated = false;
-    QTimer::singleShot(200, this, SLOT(checkForReload()));
+    scheduleReloadCheck();
 }
 
