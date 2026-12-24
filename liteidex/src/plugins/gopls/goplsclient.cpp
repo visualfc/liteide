@@ -1,11 +1,16 @@
 #include "goplsclient.h"
+#include "goplsfilewatcher.h"
 
 #include <QJsonDocument>
 
 GoplsClient::GoplsClient(QObject *parent) :
-    QObject(parent), m_process(new QProcess(this)), m_nextId(1),
+    QObject(parent), m_process(new QProcess(this)),
+    m_fileWatcher(new GoplsFileWatcher(this)), m_nextId(1),
     m_initializeId(0), m_stopping(false)
 {
+    connect(m_fileWatcher,&GoplsFileWatcher::filesChanged,this,[this](const QJsonArray &changes) {
+        notify(GoplsFileWatcher::method(),QJsonObject{{"changes",changes}});
+    });
     connect(m_process,SIGNAL(readyReadStandardOutput()),this,SLOT(readOutput()));
     connect(m_process,SIGNAL(readyReadStandardError()),this,SLOT(readError()));
     connect(m_process,SIGNAL(finished(int,QProcess::ExitStatus)),this,SLOT(processFinished(int,QProcess::ExitStatus)));
@@ -32,7 +37,14 @@ bool GoplsClient::start(const QString &program, const QString &workingDirectory,
         emit logMessage(QString("Failed to start gopls: %1").arg(m_process->errorString()),true);
         return false;
     }
-    m_initializeId = request("initialize",initializeParams);
+    m_fileWatcher->setWorkspaceRoot(workingDirectory);
+    QJsonObject params = initializeParams;
+    QJsonObject capabilities = params.value("capabilities").toObject();
+    QJsonObject workspace = capabilities.value("workspace").toObject();
+    workspace.insert("didChangeWatchedFiles",QJsonObject{{"dynamicRegistration",true},{"relativePatternSupport",true}});
+    capabilities.insert("workspace",workspace);
+    params.insert("capabilities",capabilities);
+    m_initializeId = request("initialize",params);
     return true;
 }
 
@@ -42,6 +54,7 @@ void GoplsClient::stop()
         return;
     }
     m_stopping = true;
+    m_fileWatcher->clear();
     request("shutdown",QJsonValue());
     notify("exit");
     m_process->closeWriteChannel();
@@ -146,7 +159,21 @@ void GoplsClient::dispatch(const QJsonObject &message)
 {
     if (message.contains("method")) {
         if (message.contains("id")) {
-            emit serverRequest(message.value("id").toInt(),message.value("method").toString(),message.value("params"));
+            const int id = message.value("id").toInt();
+            const QString method = message.value("method").toString();
+            const QJsonValue params = message.value("params");
+            if (method == "client/registerCapability") {
+                if (!m_stopping) {
+                    m_fileWatcher->registerWatchers(params.toObject().value("registrations").toArray());
+                }
+                reply(id,QJsonValue());
+            } else if (method == "client/unregisterCapability") {
+                // The LSP wire format spells this field "unregisterations".
+                m_fileWatcher->unregisterWatchers(params.toObject().value("unregisterations").toArray());
+                reply(id,QJsonValue());
+            } else {
+                emit serverRequest(id,method,params);
+            }
         } else {
             emit notification(message.value("method").toString(),message.value("params"));
         }
@@ -171,6 +198,7 @@ void GoplsClient::readError()
 
 void GoplsClient::processFinished(int, QProcess::ExitStatus)
 {
+    m_fileWatcher->clear();
     m_requests.clear();
     if (!m_stopping) {
         emit logMessage("gopls stopped unexpectedly",true);

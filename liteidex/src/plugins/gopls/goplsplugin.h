@@ -2,6 +2,7 @@
 #define GOPLSPLUGIN_H
 
 #include "liteapi/liteapi.h"
+#include "liteeditorapi/liteeditorapi.h"
 #include "liteenvapi/liteenvapi.h"
 #include <QHash>
 #include <QSet>
@@ -79,6 +80,9 @@ private:
     void requestLocations(const QString &method);
     void addEditorActions(LiteApi::IEditor *editor);
     void requestSignatureHelp(LiteApi::IEditor *editor);
+    void clearNavigation();
+    void showNavigationLink();
+    void handleNavigationResponse(int id, const QJsonValue &result, const QJsonObject &error);
     void requestHover(LiteApi::IEditor *editor, const QTextCursor &cursor,
                       const QPoint &position);
     QString markupText(const QJsonValue &value) const;
@@ -98,12 +102,13 @@ private:
     QHash<LiteApi::IEditor*,int> m_pendingCompletions;
     QHash<int,QString> m_locationRequests;
     QHash<int,QString> m_locationSearchText;
-    QHash<int,LiteApi::IEditor*> m_navigationEditors;
-    QHash<int,QPoint> m_navigationPositions;
-    QHash<int,int> m_navigationStarts;
-    QHash<int,int> m_navigationEnds;
-    QHash<LiteApi::IEditor*,QString> m_navigationHoverText;
-    QHash<LiteApi::IEditor*,int> m_pendingNavigations;
+    struct Navigation {
+        LiteApi::IEditor *editor = 0;
+        int definitionId = 0;
+        int hoverId = 0;
+        LiteApi::Link link;
+        QString hoverText;
+    } m_navigation;
     GoplsSearchResults *m_searchResults;
     QAction *m_definitionAction;
     QAction *m_referencesAction;

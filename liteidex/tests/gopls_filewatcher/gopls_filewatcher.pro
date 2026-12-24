@@ -1,0 +1,9 @@
+TEMPLATE = app
+TARGET = tst_gopls_filewatcher
+QT = core testlib
+CONFIG += testcase console c++11
+CONFIG -= app_bundle
+GOPLS = ../../src/plugins/gopls
+INCLUDEPATH += $$GOPLS
+SOURCES += tst_gopls_filewatcher.cpp $$GOPLS/goplsfilewatcher.cpp $$GOPLS/goplsclient.cpp
+HEADERS += $$GOPLS/goplsfilewatcher.h $$GOPLS/goplsclient.h
